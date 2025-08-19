@@ -4,12 +4,23 @@ import "./App.css";
 
 function App() {
   const webcamRef = useRef(null);
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const modeRef = useRef("live");
+
   const [alert, setAlert] = useState("Connecting...");
   const [ws, setWs] = useState(null);
   const [isConnected, setIsConnected] = useState(false);
   const [frameCount, setFrameCount] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
+  const [mode, setMode] = useState("live"); // 'live' | 'upload'
+  const [uploadedUrl, setUploadedUrl] = useState(null);
   const maxRetries = 5;
+
+  // Keep a ref in sync for use inside intervals
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
 
   useEffect(() => {
     let intervalId = null;
@@ -31,14 +42,36 @@ function App() {
 
         // Start sending frames only when connected
         intervalId = setInterval(() => {
-          if (webcamRef.current && websocket.readyState === WebSocket.OPEN) {
+          if (websocket.readyState !== WebSocket.OPEN) return;
+
+          if (modeRef.current === "live") {
+            if (!webcamRef.current) return;
             const screenshot = webcamRef.current.getScreenshot();
             if (screenshot) {
               websocket.send(screenshot);
               setFrameCount((prev) => prev + 1);
             }
+          } else {
+            // upload mode - capture from video element using canvas
+            const video = videoRef.current;
+            const canvas = canvasRef.current;
+            if (!video || !canvas) return;
+            if (video.paused || video.ended) return;
+
+            const targetWidth = 640;
+            const targetHeight = 480;
+            if (canvas.width !== targetWidth) canvas.width = targetWidth;
+            if (canvas.height !== targetHeight) canvas.height = targetHeight;
+
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
+            const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
+            if (dataUrl) {
+              websocket.send(dataUrl);
+              setFrameCount((prev) => prev + 1);
+            }
           }
-        }, 200); // 5 FPS to reduce load and improve processing
+        }, 250); // ~4 FPS to reduce load
       };
 
       websocket.onmessage = (event) => {
@@ -105,6 +138,46 @@ function App() {
     // The useEffect will handle the reconnection
   };
 
+  const handleModeChange = (newMode) => {
+    if (newMode === mode) return;
+    setMode(newMode);
+    setFrameCount(0);
+    if (newMode === "live") {
+      setAlert("Live mode: streaming from webcam");
+    } else {
+      setAlert("Upload mode: choose a video file to analyze");
+    }
+  };
+
+  const handleFileChange = (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    if (uploadedUrl) {
+      URL.revokeObjectURL(uploadedUrl);
+    }
+    const url = URL.createObjectURL(file);
+    setUploadedUrl(url);
+    setAlert("Video loaded. Press Play to start analysis.");
+  };
+
+  const handleVideoPlay = () => {
+    setAlert("Analyzing uploaded video...");
+  };
+
+  const handleVideoPause = () => {
+    setAlert("Video paused");
+  };
+
+  const handleVideoEnded = () => {
+    setAlert("Finished processing uploaded video");
+  };
+
+  useEffect(() => {
+    return () => {
+      if (uploadedUrl) URL.revokeObjectURL(uploadedUrl);
+    };
+  }, [uploadedUrl]);
+
   return (
     <div
       style={{
@@ -117,17 +190,94 @@ function App() {
         🎥 Suspicious Activity Detection
       </h1>
 
-      <div style={{ marginBottom: "20px" }}>
-        <Webcam
-          audio={false}
-          ref={webcamRef}
-          screenshotFormat="image/jpeg"
-          width={640}
-          height={480}
-          style={{ border: "3px solid #ddd", borderRadius: "8px" }}
-        />
+      {/* Mode Toggle */}
+      <div style={{ marginBottom: "16px" }}>
+        <button
+          onClick={() => handleModeChange("live")}
+          style={{
+            padding: "8px 16px",
+            marginRight: 8,
+            borderRadius: 6,
+            border: "1px solid #ccc",
+            background: mode === "live" ? "#4caf50" : "#f5f5f5",
+            color: mode === "live" ? "white" : "#333",
+            cursor: "pointer",
+          }}
+        >
+          Live
+        </button>
+        <button
+          onClick={() => handleModeChange("upload")}
+          style={{
+            padding: "8px 16px",
+            borderRadius: 6,
+            border: "1px solid #ccc",
+            background: mode === "upload" ? "#4caf50" : "#f5f5f5",
+            color: mode === "upload" ? "white" : "#333",
+            cursor: "pointer",
+          }}
+        >
+          Upload Video
+        </button>
       </div>
 
+      {/* Preview Area */}
+      <div style={{ marginBottom: "16px" }}>
+        {mode === "live" ? (
+          <Webcam
+            audio={false}
+            ref={webcamRef}
+            screenshotFormat="image/jpeg"
+            width={640}
+            height={480}
+            style={{ border: "3px solid #ddd", borderRadius: "8px" }}
+          />
+        ) : (
+          <div>
+            <div style={{ marginBottom: 12 }}>
+              <input
+                type="file"
+                accept="video/*"
+                onChange={handleFileChange}
+                style={{ cursor: "pointer" }}
+              />
+            </div>
+            {uploadedUrl ? (
+              <video
+                ref={videoRef}
+                src={uploadedUrl}
+                controls
+                width={640}
+                height={480}
+                onPlay={handleVideoPlay}
+                onPause={handleVideoPause}
+                onEnded={handleVideoEnded}
+                style={{ border: "3px solid #ddd", borderRadius: "8px" }}
+              />
+            ) : (
+              <div
+                style={{
+                  width: 640,
+                  height: 480,
+                  border: "3px dashed #bbb",
+                  borderRadius: 8,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#777",
+                }}
+              >
+                Select a video to begin
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Hidden canvas for frame extraction in upload mode */}
+      <canvas ref={canvasRef} style={{ display: "none" }} />
+
+      {/* Status Box */}
       <div
         style={{
           padding: "15px",
